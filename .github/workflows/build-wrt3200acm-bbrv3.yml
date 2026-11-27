@@ -84,9 +84,41 @@ jobs:
           rm -rf ../cachyos-patches
 
           GENERIC_CFG="target/linux/generic/config-${KERNEL_VER}"
-          echo "CONFIG_TCP_CONG_BBR=y" >> "$GENERIC_CFG"
-          echo "CONFIG_DEFAULT_BBR=y" >> "$GENERIC_CFG"
-          echo "CONFIG_NET_SCH_FQ=y" >> "$GENERIC_CFG"
+          python3 - "$GENERIC_CFG" << 'EOF'
+          import sys
+
+          cfg_path = sys.argv[1]
+          with open(cfg_path, "r", encoding="utf-8") as f:
+              lines = f.readlines()
+
+          drop_prefixes = (
+              "CONFIG_TCP_CONG_ADVANCED",
+              "CONFIG_TCP_CONG_BBR",
+              "CONFIG_DEFAULT_BBR",
+              "CONFIG_DEFAULT_CUBIC",
+              "CONFIG_DEFAULT_TCP_CONG",
+              "CONFIG_NET_SCH_FQ=",
+              "# CONFIG_NET_SCH_FQ ",
+          )
+          filtered = [
+              l for l in lines
+              if not any(
+                  l.startswith(p) or l.startswith(f"# {p} ")
+                  for p in drop_prefixes
+              )
+          ]
+          filtered.extend([
+              "CONFIG_TCP_CONG_ADVANCED=y\n",
+              "CONFIG_TCP_CONG_BBR=y\n",
+              "# CONFIG_DEFAULT_CUBIC is not set\n",
+              "CONFIG_DEFAULT_BBR=y\n",
+              'CONFIG_DEFAULT_TCP_CONG="bbr"\n',
+              "CONFIG_NET_SCH_FQ=y\n",
+          ])
+          with open(cfg_path, "w", encoding="utf-8") as f:
+              f.writelines(filtered)
+          EOF
+          grep -E 'TCP_CONG_ADVANCED|TCP_CONG_BBR|DEFAULT_BBR|DEFAULT_CUBIC|DEFAULT_TCP_CONG|NET_SCH_FQ' "$GENERIC_CFG"
 
       - name: Configure target and rootfs overlay
         run: |
@@ -96,10 +128,57 @@ jobs:
           cd openwrt
           make defconfig
 
-      - name: Verify kernel patches apply cleanly
+      - name: Prepare kernel and fix 32-bit ARM division in BBRv3
         working-directory: openwrt
         run: |
           make target/linux/prepare V=s
+          python3 - << 'EOF'
+          import glob
+          import re
+          import sys
+
+          matches = glob.glob("build_dir/target-*/linux-mvebu_cortexa9/linux-*/net/ipv4/tcp_bbr.c")
+          if len(matches) != 1:
+              sys.exit(f"Expected 1 tcp_bbr.c, found: {matches}")
+
+          path = matches[0]
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+
+          if "<linux/math64.h>" not in src:
+              if "#include <linux/module.h>\n" in src:
+                  src = src.replace(
+                      "#include <linux/module.h>\n",
+                      "#include <linux/module.h>\n#include <linux/math64.h>\n",
+                      1,
+                  )
+              else:
+                  src, inc_count = re.subn(
+                      r"(^#include\s+<[^>]+>\n)",
+                      r"#include <linux/math64.h>\n\1",
+                      src,
+                      count=1,
+                      flags=re.MULTILINE,
+                  )
+                  if inc_count != 1:
+                      sys.exit("Failed to insert #include <linux/math64.h> in tcp_bbr.c")
+
+          if "div_u64(bytes, mss_now)" not in src:
+              src, count = re.subn(
+                  r"\bbytes\s*/\s*mss_now\b",
+                  "div_u64(bytes, mss_now)",
+                  src,
+              )
+              if count == 0:
+                  sys.exit("Expected 'bytes / mss_now' in tcp_bbr.c but did not find it")
+              print(f"Patched {count} occurrence(s) of 'bytes / mss_now' -> 'div_u64(bytes, mss_now)'")
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(src)
+
+          m = re.search(r"static u32 bbr_tso_segs_generic[\s\S]*?\n\}", src)
+          print(m.group(0) if m else "Function snippet not matched")
+          EOF
 
       - name: Download package sources
         working-directory: openwrt
@@ -115,9 +194,10 @@ jobs:
       - name: Collect firmware images
         working-directory: openwrt
         run: |
+          ls -la bin/targets/mvebu/cortexa9/
           mkdir -p ../release-artifacts
-          cp bin/targets/mvebu/cortexa9/*linksys_wrt3200acm* ../release-artifacts/ || true
-          cp bin/targets/mvebu/cortexa9/sha256sums ../release-artifacts/ || true
+          cp bin/targets/mvebu/cortexa9/*linksys_wrt3200acm* ../release-artifacts/
+          cp bin/targets/mvebu/cortexa9/sha256sums ../release-artifacts/
           ls -lh ../release-artifacts
 
       - name: Upload workflow artifacts

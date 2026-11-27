@@ -6,7 +6,7 @@ Minimal, reproducible OpenWrt firmware builds for the **Linksys WRT3200ACM** (`m
 
 This build intentionally stays as close as possible to official upstream OpenWrt releases (`openwrt/openwrt`):
 
-- **BBRv3 Kernel Patch:** Applies the `bbr3` patch from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) (sourced from [google/bbr](https://github.com/google/bbr/tree/v3)) to the target Linux kernel (`6.12` on `openwrt-25.12`, `6.6` on `openwrt-24.10`).
+- **BBRv3 Kernel Patch:** Applies the `bbr3` patch from [CachyOS/kernel-patches](https://github.com/CachyOS/kernel-patches) (sourced from [google/bbr](https://github.com/google/bbr/tree/v3)) to the target Linux kernel (`6.12` on `openwrt-25.12`, `6.6` on `openwrt-24.10`), replacing `bytes / mss_now` with `div_u64(bytes, mss_now)` in `bbr_tso_segs_generic()` for 32-bit ARM compatibility.
 - **Kernel Config:** Builds `CONFIG_TCP_CONG_BBR=y`, `CONFIG_DEFAULT_BBR=y`, and `CONFIG_NET_SCH_FQ=y` directly into the kernel.
 - **Sysctl Defaults:** Includes `/etc/sysctl.d/99-bbr3.conf` with:
   ```ini
