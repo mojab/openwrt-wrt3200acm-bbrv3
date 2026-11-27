@@ -59,17 +59,29 @@ jobs:
       - name: Apply BBRv3 kernel patch
         working-directory: openwrt
         run: |
-          if [ "${{ inputs.openwrt_branch }}" = "openwrt-24.10" ]; then
-            KERNEL_VER="6.6"
-            PATCH_FILE="0003-bbr3.patch"
-          else
-            KERNEL_VER="6.12"
-            PATCH_FILE="0005-bbr3.patch"
+          KERNEL_VER=$(grep -oE 'KERNEL_PATCHVER:=[0-9]+\.[0-9]+' target/linux/mvebu/Makefile | cut -d= -f2 || true)
+          if [ -z "$KERNEL_VER" ]; then
+            if [ "${{ inputs.openwrt_branch }}" = "openwrt-24.10" ]; then
+              KERNEL_VER="6.6"
+            else
+              KERNEL_VER="6.12"
+            fi
           fi
+          echo "Detected mvebu kernel version: ${KERNEL_VER}"
+
+          git clone --depth 1 https://github.com/CachyOS/kernel-patches.git ../cachyos-patches
+          BBR_PATCH=$(find "../cachyos-patches/${KERNEL_VER}" -maxdepth 1 -name '*bbr3*.patch' | head -n 1 || true)
+          if [ -z "$BBR_PATCH" ]; then
+            echo "ERROR: No BBRv3 patch found in CachyOS/kernel-patches for kernel ${KERNEL_VER}"
+            ls -la "../cachyos-patches"
+            exit 1
+          fi
+          echo "Using patch: ${BBR_PATCH}"
+
           PATCH_DIR="target/linux/generic/pending-${KERNEL_VER}"
           mkdir -p "$PATCH_DIR"
-          curl -fsSL "https://raw.githubusercontent.com/CachyOS/kernel-patches/master/${KERNEL_VER}/${PATCH_FILE}" \
-            -o "${PATCH_DIR}/999-bbr3.patch"
+          cp "$BBR_PATCH" "${PATCH_DIR}/999-bbr3.patch"
+          rm -rf ../cachyos-patches
 
           GENERIC_CFG="target/linux/generic/config-${KERNEL_VER}"
           echo "CONFIG_TCP_CONG_BBR=y" >> "$GENERIC_CFG"
